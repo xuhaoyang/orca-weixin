@@ -48,6 +48,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return text
   }
   function view(slot: string, snapshot: WeixinSnapshot): WeixinSnapshot {
+    const removeToken = bridges.get(slot)?.canArchive() ? tokens.get(slot) : undefined
     return {
       ...snapshot,
       slot,
@@ -55,7 +56,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       listVersion,
       workerId,
       sequence: ++sequence,
-      removeToken: bridges.get(slot)?.canArchive() ? tokens.get(slot) : undefined
+      ...(removeToken ? { removeToken } : {})
     }
   }
   function publish(snapshot: WeixinSnapshot) {
