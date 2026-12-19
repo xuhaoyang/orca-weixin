@@ -436,12 +436,12 @@ export default function Panel() {
           </Row>
           <Select
             label="绑定 Bot"
-            value={snap.config.defaultBot}
+            value={snap.config.defaultBot || '*'}
             options={
               snap.config.defaultBot
                 ? defaultBotOptions
                 : [
-                    { value: '', label: '请选择 Bot' },
+                    { value: '*', label: '请选择 Bot', disabled: true },
                     ...snap.bots.map((b) => ({ value: b.name, label: b.name }))
                   ]
             }
