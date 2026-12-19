@@ -280,3 +280,30 @@ test('adding under All Bots omits bot at the JSON request boundary', async () =>
   assert.ok(view.find({ text: /当前账号 · extra/ }))
   assert.deepEqual(view.errors, [])
 })
+
+test('initial empty binding renders a nonempty placeholder and permits choosing a bot', async () => {
+  const initial = baseSnapshot({
+    slot: 'default',
+    config: { routingMode: 'direct', entryBot: '', defaultBot: '', autoStart: true }
+  })
+  let chosen = ''
+  const host = mockHost({
+    requests: {
+      'weixin.snapshot': () => initial,
+      'weixin.config.update': (input) => {
+        chosen = input.defaultBot || ''
+        return { ...initial, config: { ...initial.config, defaultBot: chosen } }
+      }
+    }
+  })
+  view = await mount(panelModule, { host })
+  const select = view.find({ label: '绑定 Bot' })
+  assert.ok(select?.props.value)
+  const options = select.props.options as { value: string }[]
+  assert.ok(options.every(option => option.value))
+  assert.ok(view.find({ text: '生成微信扫码二维码' })?.disabled)
+  await view.select(select, 'Codex')
+  assert.equal(chosen, 'Codex')
+  assert.equal(view.find({ text: '生成微信扫码二维码' })?.disabled, false)
+  assert.deepEqual(view.errors, [])
+})
