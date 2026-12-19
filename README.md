@@ -1,4 +1,4 @@
-# WeChat ClawBot · 多微信本地版 1.1.1
+# WeChat ClawBot · 多微信本地版 1.1.2
 
 基于 xuhaoyang/orca-weixin 的 38f9806 开发，保留原项目 MIT 许可和作者信息。插件直接连接微信 iLink，使用本机 Orca CLI 发送 Bot 问题并读取回答，不改动 Telegram 配置。
 

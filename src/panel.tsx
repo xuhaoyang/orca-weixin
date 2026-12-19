@@ -230,7 +230,7 @@ export default function Panel() {
         ? plugin.request('weixin.snapshot', { slot: id, select: true })
         : plugin.request('weixin.account.add', {
             listVersion: snap.listVersion || '',
-            bot: filter === '*' ? undefined : filter
+            ...(filter === '*' ? {} : { bot: filter })
           })
     )
   }

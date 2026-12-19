@@ -487,3 +487,32 @@ test('archive refuses active operations, QR, malformed credentials, pending work
     await worker.deactivate()
   }
 })
+
+test('snapshot replies and panel events survive strict JSON transport with or without a remove token', async () => {
+  const stateDir = (tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wx-json-')))
+  main.__setBridgeTestOptions({
+    stateDir,
+    runOrca: makeMockOrca(),
+    fetchFn: async () => Response.json({})
+  })
+  const worker = await mountWorker(main, { host: mockHost() })
+  try {
+    const initial = await worker.request('weixin.snapshot', { restore: true })
+    assert.equal(Object.hasOwn(initial, 'removeToken'), false)
+    const extra = await worker.request('weixin.account.add', { listVersion: initial.listVersion! })
+    assert.ok(extra.removeToken)
+    const restored = await worker.request('weixin.account.remove', {
+      slot: extra.slot!,
+      token: extra.removeToken
+    })
+    assert.equal(restored.slot, 'default')
+    assert.equal(Object.hasOwn(restored, 'removeToken'), false)
+    assert.equal(worker.posts.length, 2)
+    for (const value of [initial, extra, restored, ...worker.posts.map((post) => post.payload)]) {
+      // JSON.stringify alone silently discards undefined properties rejected by Orca.
+      assert.deepEqual(value, JSON.parse(JSON.stringify(value)))
+    }
+  } finally {
+    await worker.deactivate()
+  }
+})

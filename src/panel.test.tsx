@@ -261,3 +261,22 @@ test('empty account deletion requires confirmation and moves selection, ignoring
   assert.ok(view.find({ text: /当前账号 · 主账号/ }))
   assert.deepEqual(view.errors, [])
 })
+
+test('adding under All Bots omits bot at the JSON request boundary', async () => {
+  let request: unknown
+  const initial = baseSnapshot({ slot: 'default', listVersion: 'v1' })
+  const host = mockHost({
+    requests: {
+      'weixin.snapshot': () => initial,
+      'weixin.account.add': (input) => {
+        request = input
+        return { ...initial, slot: 'extra', listVersion: 'v2' }
+      }
+    }
+  })
+  view = await mount(panelModule, { host })
+  await view.press({ text: '添加微信账号' })
+  assert.deepEqual(request, { listVersion: 'v1' })
+  assert.ok(view.find({ text: /当前账号 · extra/ }))
+  assert.deepEqual(view.errors, [])
+})
