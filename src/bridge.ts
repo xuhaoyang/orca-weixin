@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -158,6 +159,8 @@ export function buildOrcaEnv(opts: BuildOrcaEnvOptions = {}): NodeJS.ProcessEnv 
 export type RunOrcaFn = (args: string[], opts?: { timeoutMs?: number }) => string
 
 export interface WeixinBridgeOptions {
+  slot?: string
+  duplicate?: (account: AccountRecord) => boolean
   stateDir?: string
   assetsDir?: string
   cliPath?: string
@@ -317,6 +320,12 @@ export class WeixinBridgeService {
   private qr: QrViewState = emptyQrState()
   private qrAbort: AbortController | null = null
   private qrSeq = 0
+  private generation = 0
+  private get qrPrefix() { return 'qr-live-' + (this.opts.slot || 'single') + '-' }
+  private get chatTitle() {
+    const session = this.store.getAccount()?.session
+    return session ? DIRECT_SUBCHAT_TITLE + ' · ' + session : DIRECT_SUBCHAT_TITLE
+  }
   private pendingVerifyResolver: ((code: string) => void) | null = null
   private queuedVerifyCode: string | null = null
 
@@ -335,7 +344,7 @@ export class WeixinBridgeService {
   private lastSenderCreateAt = 0
   private typingTimers = new Map<string, ReturnType<typeof setInterval>>()
 
-  constructor(opts: WeixinBridgeOptions = {}) {
+  constructor(private readonly opts: WeixinBridgeOptions = {}) {
     this.store = new StateStore(opts.stateDir)
     this.assetsDir = opts.assetsDir ?? DEFAULT_ASSETS_DIR
     this.cliPath = opts.cliPath ?? DEFAULT_CLI_PATH
@@ -405,6 +414,7 @@ export class WeixinBridgeService {
       return 'qr_waiting'
     }
     if (this.tokenExpired) return 'token_expired'
+    if (this.opts.slot && account && (!account.session || !account.ownerUserId)) return 'error'
     if (this.running && account?.botToken) return 'connected'
     if (account?.botToken) return 'stopped'
     if (this.lastError) return 'error'
@@ -557,13 +567,13 @@ export class WeixinBridgeService {
       maskedOwnerUserId: maskUserId(account?.ownerUserId),
       baseUrl: account?.baseUrl || DEFAULT_BASE_URL,
       savedAt: account?.savedAt ?? null,
-      lastError: this.lastError,
+      lastError: this.lastError || (this.opts.slot && account && !account.session ? '旧版主人身份需要重新扫码验证' : null),
       stateDir: this.store.dir,
       qr: { ...this.qr },
       config: {
         routingMode: cfg.routingMode,
-        entryBot,
-        defaultBot,
+        entryBot: this.opts.slot ? cfg.defaultBot : entryBot,
+        defaultBot: this.opts.slot ? cfg.defaultBot : defaultBot,
         autoStart: cfg.autoStart
       },
       bots: [...this.bots],
@@ -572,6 +582,7 @@ export class WeixinBridgeService {
   }
 
   updateConfig(patch: ConfigUpdateInput): WeixinSnapshot {
+    if (patch.defaultBot && !this.tokenExpired) this.lastError = null
     this.store.saveConfig(patch)
     this.store.appendActivity({
       timestamp: Date.now(),
@@ -596,7 +607,7 @@ export class WeixinBridgeService {
     try {
       if (!fs.existsSync(this.assetsDir)) return
       for (const name of fs.readdirSync(this.assetsDir)) {
-        if (name.startsWith('qr-live-') && name.endsWith('.png')) {
+        if (name.startsWith(this.qrPrefix) && name.endsWith('.png')) {
           try {
             fs.unlinkSync(path.join(this.assetsDir, name))
           } catch {}
@@ -625,8 +636,8 @@ export class WeixinBridgeService {
       fs.mkdirSync(this.assetsDir, { recursive: true })
       this.cleanupLiveQrAssets()
       this.qrSeq += 1
-      const fileName = `qr-live-${Date.now()}-${this.qrSeq}.png`
-      fs.writeFileSync(path.join(this.assetsDir, fileName), pngBuf)
+      const fileName = `${this.qrPrefix}${Date.now()}-${this.qrSeq}.png`
+      fs.writeFileSync(path.join(this.assetsDir, fileName), pngBuf, { mode: 0o600 })
       imagePath = `assets/${fileName}`
     } catch (err) {
       this.log(`Could not write live QR image to assets/: ${String(err)}`)
@@ -637,20 +648,24 @@ export class WeixinBridgeService {
 
   async generateQr(): Promise<WeixinSnapshot> {
     this.cancelQrInternal()
+    await this.stop()
+    const generation = this.generation
     this.lastError = null
     this.tokenExpired = false
 
     const existing = this.store.getAccount()
-    const localTokens = existing?.botToken ? [existing.botToken] : []
+    const localTokens = existing?.session && existing.botToken ? [existing.botToken] : []
 
     let qrResp
     try {
       qrResp = await fetchQRCode({ localTokens, fetchFn: this.fetchFn })
     } catch (err) {
+      if (generation !== this.generation) return this.getSnapshot()
       this.lastError = `获取二维码失败: ${String(err)}`
       return this.emit()
     }
 
+    if (generation !== this.generation) return this.getSnapshot()
     if (!qrResp?.qrcode || !qrResp?.qrcode_img_content) {
       this.lastError = `微信返回了无效的二维码响应`
       return this.emit()
@@ -680,7 +695,12 @@ export class WeixinBridgeService {
     })
 
     const snap = this.emit()
-    void this.pollQrLoop(qrResp.qrcode, abort.signal)
+    void this.pollQrLoop(qrResp.qrcode, abort.signal).catch(err => {
+      if (abort.signal.aborted) return
+      this.cancelQrInternal()
+      this.lastError = String(err)
+      this.emit()
+    })
     return snap
   }
 
@@ -703,6 +723,8 @@ export class WeixinBridgeService {
   }
 
   private cancelQrInternal(): void {
+    this.generation++
+    this.store.deleteFile('qrcode.png')
     if (this.qrAbort) {
       this.qrAbort.abort()
       this.qrAbort = null
@@ -805,6 +827,8 @@ export class WeixinBridgeService {
         refreshCount += 1
         if (refreshCount > 3) {
           this.qr.active = false
+          this.qrAbort = null
+          this.store.deleteFile('qrcode.png')
           this.qr.status = 'expired'
           this.qr.message = '二维码已过期，请点击“生成微信扫码二维码”重试'
           this.cleanupLiveQrAssets()
@@ -814,9 +838,10 @@ export class WeixinBridgeService {
         try {
           const existing = this.store.getAccount()
           const nextQr = await fetchQRCode({
-            localTokens: existing?.botToken ? [existing.botToken] : [],
+            localTokens: existing?.session && existing.botToken ? [existing.botToken] : [],
             fetchFn: this.fetchFn
           })
+          if (signal.aborted) return
           activeQr = nextQr.qrcode
           currentBaseUrl = DEFAULT_BASE_URL
           pendingVerifyCode = undefined
@@ -835,7 +860,11 @@ export class WeixinBridgeService {
           }
           this.emit()
         } catch (err) {
+          if (signal.aborted) return
           this.qr.active = false
+          this.qrAbort = null
+          this.store.deleteFile('qrcode.png')
+          this.cleanupLiveQrAssets()
           this.qr.status = 'error'
           this.lastError = `自动刷新二维码失败: ${String(err)}`
           this.emit()
@@ -863,14 +892,27 @@ export class WeixinBridgeService {
         return
       }
 
-      if (resp.status === 'confirmed' && resp.bot_token) {
+      if (resp.status === 'confirmed') {
+        if (!resp.ilink_user_id?.trim() || !resp.ilink_bot_id?.trim() || !resp.bot_token?.trim()) {
+          throw new Error('扫码未返回完整的主人身份和凭据，已拒绝绑定')
+        }
+        const prior = this.store.getAccount()
+        if (prior?.session && (prior.ownerUserId !== resp.ilink_user_id || prior.accountId !== resp.ilink_bot_id)) {
+          throw new Error('扫码账号不一致，请添加新账号或先退出原绑定')
+        }
         const saved: AccountRecord = {
-          accountId: resp.ilink_bot_id || 'clawbot',
+          session: prior?.session || randomUUID(),
+          accountId: resp.ilink_bot_id,
           botToken: resp.bot_token,
           baseUrl: resp.baseurl || DEFAULT_BASE_URL,
           cdnBaseUrl: DEFAULT_CDN_BASE_URL,
-          ownerUserId: resp.ilink_user_id || '',
+          ownerUserId: resp.ilink_user_id,
           savedAt: new Date().toISOString()
+        }
+        if (this.opts.duplicate?.(saved)) throw new Error('该微信已绑定其他账号，请直接切换账号')
+        if (!prior?.session) {
+          this.pendingReqs.clear()
+          this.store.clearAccount()
         }
         this.store.saveAccount(saved)
         this.cancelQrInternal()
@@ -902,6 +944,22 @@ export class WeixinBridgeService {
   // Listener Daemon Lifecycle
   // -------------------------------------------------------------------------
 
+  // Reject even malformed or expired on-disk credentials and pending work.
+  canArchive(): boolean {
+    if (!this.opts.slot || this.opts.slot === 'default' || this.running || this.qr.active ||
+        this.qrAbort || this.pendingVerifyResolver || this.stopPromise || this.updatesTask ||
+        this.forwarderTask || this.pendingReqs.size || this.typingTimers.size) return false
+    try {
+      if (!fs.lstatSync(this.store.dir).isDirectory()) return false
+      return fs.readdirSync(this.store.dir, { withFileTypes: true }).every(entry => {
+        if (entry.name === 'inbound') return entry.isDirectory() && !fs.readdirSync(this.store.inboundDir).length
+        return entry.isFile() && ['config.json', 'activity.json', 'errors.log'].includes(entry.name)
+      })
+    } catch {
+      return false
+    }
+  }
+
   /** Inspect currently tracked pending replies (persisted across stop/upgrade). */
   getPendingRequests(): PendingReqEntry[] {
     const delivered = this.store.getDeliveredReqs()
@@ -913,7 +971,7 @@ export class WeixinBridgeService {
       if (!delivered[reqId]) merged.set(reqId, meta)
     }
     return [...merged.entries()]
-      .map(([requestId, meta]) => ({ requestId, ...meta }))
+      .map(([requestId, { botName, explicit, fromUserId, createdAt }]) => ({ requestId, botName, explicit, fromUserId, createdAt }))
       .sort((a, b) => a.createdAt - b.createdAt)
   }
 
@@ -934,11 +992,22 @@ export class WeixinBridgeService {
       this.lastError = '尚未绑定微信 ClawBot，请先生成二维码扫码登录'
       return this.emit()
     }
+    if (!account.ownerUserId?.trim() || (this.opts.slot && !account.session)) {
+      this.lastError = '主人身份未验证，请重新扫码'
+      return this.emit()
+    }
     if (this.running) return this.getSnapshot()
+    if (this.qr.active) this.cancelQrInternal()
+    const generation = this.generation
 
     this.lastError = null
     this.tokenExpired = false
     this.refreshBots()
+    const binding = this.store.getConfig().defaultBot
+    if (this.opts.slot && !this.bots.some(b => b.name === binding)) {
+      this.lastError = '请先选择可用的绑定 Bot'
+      return this.emit()
+    }
 
     // Reload any pending replies persisted before a stop or same-binding upgrade.
     this.pendingReqs.clear()
@@ -951,6 +1020,7 @@ export class WeixinBridgeService {
       this.log(`notifyStart warning: ${String(err)}`)
     })
 
+    if (this.running || generation !== this.generation) return this.getSnapshot()
     const updatesAbort = new AbortController()
     const forwarderAbort = new AbortController()
     this.updatesAbort = updatesAbort
@@ -974,6 +1044,7 @@ export class WeixinBridgeService {
   async stop(opts: StopBridgeOptions = {}): Promise<WeixinSnapshot> {
     if (this.stopPromise) return this.stopPromise
 
+    this.generation++
     const runStop = async (): Promise<WeixinSnapshot> => {
       const wasRunning = this.running
       const account = this.store.getAccount()
@@ -1175,7 +1246,7 @@ export class WeixinBridgeService {
               typeof c.id === 'string' &&
               c.id.trim() !== '' &&
               c.closed !== true &&
-              String(c.title ?? '') === DIRECT_SUBCHAT_TITLE
+              String(c.title ?? '') === this.chatTitle
           )
           .sort((a, b) => Number(b.lastActivityAt ?? 0) - Number(a.lastActivityAt ?? 0))
         if (matching.length > 0) {
@@ -1187,7 +1258,7 @@ export class WeixinBridgeService {
       this.writeErrorLog('botChats', err, { targetBot })
       this.log(`bot chats lookup skipped for ${targetBot}: ${describeOrcaFailure(err, { bot: targetBot })}`)
     }
-    return { chatArg: DIRECT_SUBCHAT_TITLE, isNew: false }
+    return this.opts.slot ? { chatArg: 'new', isNew: true } : { chatArg: DIRECT_SUBCHAT_TITLE, isNew: false }
   }
 
   private dispatchToOrca(opts: {
@@ -1219,7 +1290,7 @@ export class WeixinBridgeService {
         '--type',
         'question',
         '--subject',
-        isNew ? DIRECT_SUBCHAT_TITLE : subject,
+        isNew ? this.chatTitle : subject,
         '--body-file',
         bodyFilePath,
         '--json'
@@ -1322,6 +1393,15 @@ export class WeixinBridgeService {
 
         for (const msg of resp.msgs ?? []) {
           if (msg.message_type === MessageType.BOT) continue
+          const fromUserId = (msg.from_user_id || '').trim()
+          if (!fromUserId) continue
+
+          // Strict security: lock allowFrom exclusively to the bound ownerUserId
+          if (!account.ownerUserId || fromUserId !== account.ownerUserId ||
+              (msg.to_user_id && msg.to_user_id !== account.accountId)) {
+            this.log(`Ignoring message from unauthorized sender: ${maskUserId(fromUserId)}`)
+            continue
+          }
           const msgId =
             msg.message_id ||
             msg.item_list?.find((i) => i.msg_id)?.msg_id ||
@@ -1333,20 +1413,6 @@ export class WeixinBridgeService {
               const first = seenMsgIds.values().next().value
               if (first) seenMsgIds.delete(first)
             }
-          }
-
-          const fromUserId = (msg.from_user_id || '').trim()
-          if (!fromUserId) continue
-
-          // Strict security: lock allowFrom exclusively to the bound ownerUserId
-          if (account.ownerUserId && fromUserId !== account.ownerUserId) {
-            this.log(`Ignoring message from unauthorized sender: ${maskUserId(fromUserId)}`)
-            continue
-          }
-          if (!account.ownerUserId) {
-            account.ownerUserId = fromUserId
-            this.store.saveAccount(account)
-            this.emit()
           }
 
           if (msg.context_token) {
@@ -1375,7 +1441,17 @@ export class WeixinBridgeService {
           const cfg = this.store.getConfig()
           const entryBot = resolveEntryBotName(this.bots, cfg.entryBot)
           const defaultBot = resolveDefaultBotName(this.bots, cfg.defaultBot, cfg.entryBot)
-          const routeInfo = parseAgentRouting(text, this.bots, defaultBot)
+          // A panel binding must never silently fall back to another bot.
+          const routeInfo = this.opts.slot
+            ? { kind: 'route' as const, botName: cfg.defaultBot, cleanText: text.trim(), explicit: false }
+            : parseAgentRouting(text, this.bots, defaultBot)
+          if (this.opts.slot && !this.bots.some(bot => bot.name === cfg.defaultBot)) {
+            this.lastError = '绑定的 Bot 不可用，请在面板重新选择'
+            this.emit()
+            await sendText({ baseUrl, token, to: fromUserId, text: this.lastError,
+              contextToken: msg.context_token, fetchFn: this.fetchFn })
+            continue
+          }
 
           if (routeInfo.kind === 'list_agents') {
             const reply = formatAgentsListReply({
@@ -1492,7 +1568,7 @@ export class WeixinBridgeService {
             this.startTypingKeeper(baseUrl, token, fromUserId, tickets[fromUserId])
           }
 
-          const isDirectMode = cfg.routingMode === 'direct'
+          const isDirectMode = !!this.opts.slot || cfg.routingMode === 'direct'
           const isDirectEntry = isDirectMode || targetBot.toLowerCase() === entryBot.toLowerCase()
           const timeStr = new Date(msg.create_time_ms || Date.now()).toLocaleString('zh-CN', {
             timeZone: 'Asia/Shanghai'
@@ -1515,7 +1591,7 @@ export class WeixinBridgeService {
               effectiveText || '（请查看上方附件路径）',
               '',
               '---',
-              `_说明：请务必使用 \`orca orchestration reply --id <本消息id> --body <回答>\`（多行内容可先写临时文件再用 \`--body-file\`）回传给发起方，桥接进程会自动推送到主人微信；如需发送图片/文件附件，请执行 \`node "${this.cliPath}" send --to "${fromUserId}" --text-file <文件> --file <附件路径>\`。_`
+              `_说明：请务必使用 \`orca orchestration reply --id <本消息id> --body <回答>\`（多行内容可先写临时文件再用 \`--body-file\`）回传给发起方，桥接进程会自动推送到主人微信；如需发送图片/文件附件，请执行 \`node "${this.cliPath}" send --slot ${this.opts.slot} --session ${account.session} --text-file <文件> --file <附件路径>\`。_`
             ]
           } else {
             const fwdFile = this.store.filePath(`fwd-${Date.now()}.txt`)
@@ -1543,7 +1619,7 @@ export class WeixinBridgeService {
               `1. 立即执行以下命令将问题转交 **${targetBot}**：`,
               `   \`orca orchestration send --to "bot:${targetBot}" --type question --subject ${JSON.stringify(subjectShort)} --body-file "${fwdFile}"\``,
               `   然后本轮使用 \`orca orchestration reply --id <本消息id> --body "已转交 **${targetBot}** 处理，等待回复…"\` 回复即可结束本轮。`,
-              `2. 当 **${targetBot}** 回复唤醒你后：提取其回复正文，在最前面加上 \`【${targetBot}】\\n\` 写入临时文件，运行 \`node "${this.cliPath}" send --to "${fromUserId}" --text-file <临时文件>\` 发回主人微信。`
+              `2. 当 **${targetBot}** 回复唤醒你后：提取其回复正文，在最前面加上 \`【${targetBot}】\\n\` 写入临时文件，运行 \`node "${this.cliPath}" send --slot ${this.opts.slot} --session ${account.session} --text-file <临时文件>\` 发回主人微信。`
             ]
           }
 
@@ -1555,7 +1631,7 @@ export class WeixinBridgeService {
               targetBot,
               entryBot,
               bodyFilePath: msgFile,
-              routingMode: cfg.routingMode,
+              routingMode: this.opts.slot ? 'direct' : cfg.routingMode,
               subject: effectiveText
                 ? `微信${isDirectEntry ? '' : `(@${targetBot})`}: ${effectiveText.slice(0, 32)}`
                 : '微信附件消息'
@@ -1563,6 +1639,8 @@ export class WeixinBridgeService {
             if (requestId) {
               this.trackPendingReq(requestId, {
                 botName: targetBot,
+                session: account.session,
+                contextToken: msg.context_token,
                 explicit: routeInfo.explicit,
                 fromUserId,
                 createdAt: Date.now()
@@ -1697,10 +1775,12 @@ export class WeixinBridgeService {
         }
 
         const latestAccount = this.store.getAccount()
-        const toUserId = reqMeta?.fromUserId || latestAccount?.ownerUserId || account.ownerUserId
-        if (!toUserId) continue
+        const toUserId = reqMeta.fromUserId
+        if (!toUserId || toUserId !== account.ownerUserId || latestAccount?.botToken !== token ||
+            latestAccount.ownerUserId !== toUserId || reqMeta.session !== account.session) continue
+        if (this.opts.slot && (!botFrom || botFrom.toLowerCase() !== reqMeta.botName.toLowerCase())) continue
 
-        const contextToken = this.store.getContextTokens()[toUserId]
+        const contextToken = reqMeta.contextToken ?? this.store.getContextTokens()[toUserId]
         const cfg = this.store.getConfig()
         const entryBot = resolveEntryBotName(this.bots, cfg.entryBot)
         const label = botFrom || reqMeta?.botName || ''
@@ -1737,7 +1817,7 @@ export class WeixinBridgeService {
 
   private async runOrcaReplyForwarder(account: AccountRecord, signal: AbortSignal): Promise<void> {
     while (!signal.aborted && this.running) {
-      await this.pollOrcaInboxOnce(account)
+      if (this.pendingReqs.size) await this.pollOrcaInboxOnce(account)
       await sleep(1500, signal)
     }
   }

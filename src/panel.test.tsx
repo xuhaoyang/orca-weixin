@@ -125,7 +125,7 @@ test('panel drives QR generation, verify code submission, and live scan state up
   assert.deepEqual(view.refusals, [])
 })
 
-test('panel switches routing mode, picks bots, clears activity, and confirms logout', async () => {
+test('panel picks bots, clears activity, and confirms logout', async () => {
   let state = baseSnapshot({
     connectionState: 'connected',
     bound: true,
@@ -174,9 +174,7 @@ test('panel switches routing mode, picks bots, clears activity, and confirms log
   assert.ok(view.find({ text: /1 条记录/ }))
 
   // Switch routing mode to direct and pick default reply bot
-  await view.select({ label: '消息路由模式' }, 'direct')
-  assert.equal(state.config.routingMode, 'direct')
-  await view.select({ label: '默认回答 Bot (Default Reply Bot)' }, 'Codex')
+  await view.select({ label: '绑定 Bot' }, 'Codex')
   assert.equal(state.config.defaultBot, 'Codex')
 
   // Clear activity log
@@ -194,4 +192,72 @@ test('panel switches routing mode, picks bots, clears activity, and confirms log
   assert.ok(configCalls.length >= 1)
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])
+})
+
+test('bot filter, account creation and background events preserve the selected account', async () => {
+  const first = baseSnapshot({
+    slot: 'default',
+    accounts: [
+      { slot: 'default', bot: 'Codex', botId: 'wxA', connectionState: 'connected' },
+      { slot: 'second', bot: 'Grok', botId: 'wxB', connectionState: 'stopped' }
+    ]
+  })
+  let captured = ''
+  const host = mockHost({
+    requests: {
+      'weixin.snapshot': (input) =>
+        input?.slot === 'second' ? { ...first, slot: 'second', botId: 'wxB' } : first,
+      'weixin.account.add': (input) => {
+        captured = input.bot || ''
+        return { ...first, slot: 'third' }
+      },
+      'weixin.qr.generate': (input) => {
+        captured = input.slot || ''
+        return { ...first, slot: 'third' }
+      }
+    }
+  })
+  view = await mount(panelModule, { host })
+  await view.select({ label: '按绑定 Bot 筛选' }, 'Grok')
+  assert.ok(view.find({ text: /当前账号 · wxB/ }))
+  await view.press({ text: '添加微信账号' })
+  assert.equal(captured, 'Grok')
+  await view.post('weixin.state', first)
+  await view.press({ text: '生成微信扫码二维码' })
+  assert.equal(captured, 'third')
+  assert.deepEqual(view.errors, [])
+})
+
+test('empty account deletion requires confirmation and moves selection, ignoring stale events', async () => {
+  let count = 0
+  const first = baseSnapshot({
+    slot: 'first',
+    removeToken: 'once',
+    sequence: 1,
+    listVersion: 'one',
+    accounts: [{ slot: 'first', botId: null, bot: 'Codex', connectionState: 'unbound' }]
+  })
+  const host = mockHost({
+    requests: {
+      'weixin.snapshot': () => first,
+      'weixin.account.remove': (input) => {
+        assert.deepEqual(input, { slot: 'first', token: 'once' })
+        count++
+        return baseSnapshot({ slot: 'default', sequence: 2, accounts: [] })
+      }
+    }
+  })
+  view = await mount(panelModule, { host })
+  await view.press({ text: '添加微信账号' })
+  assert.ok(view.find({ text: '继续添加' }))
+  await view.press({ text: '取消添加' })
+  await view.press({ text: '删除空账号' })
+  await view.press({ text: '取消删除' })
+  assert.equal(count, 0)
+  await view.press({ text: '删除空账号' })
+  await view.press({ text: '确认删除空账号' })
+  assert.equal(count, 1)
+  await view.post('weixin.state', first)
+  assert.ok(view.find({ text: /当前账号 · 主账号/ }))
+  assert.deepEqual(view.errors, [])
 })

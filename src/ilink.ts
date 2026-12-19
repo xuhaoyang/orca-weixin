@@ -728,10 +728,11 @@ export async function downloadInboundMedia(
 
   if (item.type === MessageItemType.IMAGE && item.image_item?.media) {
     const img = item.image_item
+    const media = item.image_item.media
     const url =
-      img.media.full_url ||
-      (img.media.encrypt_query_param
-        ? `${cdnBaseUrl}/download?encrypted_query_param=${encodeURIComponent(img.media.encrypt_query_param)}`
+      media.full_url ||
+      (media.encrypt_query_param
+        ? `${cdnBaseUrl}/download?encrypted_query_param=${encodeURIComponent(media.encrypt_query_param)}`
         : null)
     if (!url) return null
     const res = await fetchFn(url)
@@ -739,7 +740,7 @@ export async function downloadInboundMedia(
     let buf: Buffer = Buffer.from(await res.arrayBuffer())
     const aesKeyB64 = img.aeskey
       ? Buffer.from(img.aeskey, 'hex').toString('base64')
-      : img.media.aes_key
+      : media.aes_key
     if (aesKeyB64) {
       buf = decryptAesEcb(buf, parseAesKey(aesKeyB64))
     }
@@ -750,15 +751,16 @@ export async function downloadInboundMedia(
 
   if (item.type === MessageItemType.FILE && item.file_item?.media) {
     const f = item.file_item
+    const media = item.file_item.media
     const url =
-      f.media.full_url ||
-      (f.media.encrypt_query_param
-        ? `${cdnBaseUrl}/download?encrypted_query_param=${encodeURIComponent(f.media.encrypt_query_param)}`
+      media.full_url ||
+      (media.encrypt_query_param
+        ? `${cdnBaseUrl}/download?encrypted_query_param=${encodeURIComponent(media.encrypt_query_param)}`
         : null)
-    if (!url || !f.media.aes_key) return null
+    if (!url || !media.aes_key) return null
     const res = await fetchFn(url)
     if (!res.ok) throw new Error(`File CDN download HTTP ${res.status}`)
-    const buf = decryptAesEcb(Buffer.from(await res.arrayBuffer()), parseAesKey(f.media.aes_key))
+    const buf = decryptAesEcb(Buffer.from(await res.arrayBuffer()), parseAesKey(media.aes_key))
     const safeName = (f.file_name || 'attachment.bin').replace(/[\\/]/g, '_')
     const outPath = path.join(inboundDir, `${stamp}-${safeName}`)
     fs.writeFileSync(outPath, buf, { mode: 0o600 })
@@ -766,16 +768,16 @@ export async function downloadInboundMedia(
   }
 
   if (item.type === MessageItemType.VIDEO && item.video_item?.media) {
-    const v = item.video_item
+    const media = item.video_item.media
     const url =
-      v.media.full_url ||
-      (v.media.encrypt_query_param
-        ? `${cdnBaseUrl}/download?encrypted_query_param=${encodeURIComponent(v.media.encrypt_query_param)}`
+      media.full_url ||
+      (media.encrypt_query_param
+        ? `${cdnBaseUrl}/download?encrypted_query_param=${encodeURIComponent(media.encrypt_query_param)}`
         : null)
-    if (!url || !v.media.aes_key) return null
+    if (!url || !media.aes_key) return null
     const res = await fetchFn(url)
     if (!res.ok) throw new Error(`Video CDN download HTTP ${res.status}`)
-    const buf = decryptAesEcb(Buffer.from(await res.arrayBuffer()), parseAesKey(v.media.aes_key))
+    const buf = decryptAesEcb(Buffer.from(await res.arrayBuffer()), parseAesKey(media.aes_key))
     const outPath = path.join(inboundDir, `vid-${stamp}.mp4`)
     fs.writeFileSync(outPath, buf, { mode: 0o600 })
     return { kind: 'video', path: outPath }

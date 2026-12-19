@@ -17,7 +17,6 @@ import {
   List,
   ListItem,
   plugin,
-  RadioGroup,
   read,
   RelativeTime,
   Row,
@@ -32,23 +31,44 @@ import {
   type PanelContext,
   type Tone
 } from 'orca'
-import type { ActivityEntry, ConnectionState, RoutingMode, WeixinSnapshot } from './protocol'
+import type { ActivityEntry, ConnectionState, WeixinSnapshot } from './protocol'
 
 const snapshotAtom = atom<WeixinSnapshot | null>(null)
+const filterAtom = atom('botFilter', '*')
+const confirmRemoveAtom = atom<string | null>(null)
+const confirmAddAtom = atom<string | null>(null)
+
+function accept(next: WeixinSnapshot, event = false) {
+  const current = read(snapshotAtom)
+  if (current?.workerId === next.workerId && (current?.sequence ?? 0) > (next.sequence ?? 0)) return
+  if (event && current && current.slot !== next.slot && next.removedSlot !== current.slot) {
+    set(snapshotAtom, { ...current, accounts: next.accounts, listVersion: next.listVersion })
+    return
+  }
+  if (current?.slot !== next.slot) {
+    set(verifyCodeAtom, '')
+    set(confirmLogoutAtom, false)
+    set(confirmRemoveAtom, null)
+    set(confirmAddAtom, null)
+    if (next.removedSlot && read(filterAtom) !== next.config.defaultBot) set(filterAtom, '*')
+  }
+  set(snapshotAtom, next)
+}
+
 const busyActionAtom = atom<string | null>(null)
 const panelErrorAtom = atom<string | null>(null)
 const verifyCodeAtom = atom('verifyCode', '')
 const confirmLogoutAtom = atom('confirmLogout', false)
 
-async function runAction(
-  actionName: string,
-  fn: () => Promise<WeixinSnapshot>
-): Promise<void> {
+async function runAction(actionName: string, fn: () => Promise<WeixinSnapshot>): Promise<void> {
+  if (read(busyActionAtom)) return
+  set(confirmRemoveAtom, null)
+  set(confirmAddAtom, null)
   set(busyActionAtom, actionName)
   set(panelErrorAtom, null)
   try {
     const next = await fn()
-    set(snapshotAtom, next)
+    accept(next)
   } catch (err) {
     set(panelErrorAtom, err instanceof Error ? err.message : String(err))
   } finally {
@@ -142,7 +162,8 @@ function buildBotOptions(snap: WeixinSnapshot, current: string): { value: string
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on('weixin.state', (next) => {
-      set(snapshotAtom, next)
+      accept(next, true)
+      if (read(snapshotAtom)?.slot !== next.slot) return
       if (!next.qr.needsVerifyCode) {
         set(verifyCodeAtom, '')
       }
@@ -152,8 +173,8 @@ export function setup(ctx: PanelContext): void {
     })
   )
   void plugin
-    .request('weixin.snapshot')
-    .then((snap) => set(snapshotAtom, snap))
+    .request('weixin.snapshot', { restore: true })
+    .then((snap) => accept(snap))
     .catch((err) => set(panelErrorAtom, err instanceof Error ? err.message : String(err)))
 }
 
@@ -187,70 +208,87 @@ export default function Panel() {
     )
   }
 
+  const slot = snap.slot || 'default'
+  const filter = read(filterAtom)
+  const rows = snap.accounts || []
+  const visible = rows.filter((row) => filter === '*' || row.bot === filter)
+  const removing = !!snap.removeToken && read(confirmRemoveAtom) === snap.removeToken
+  const adding = !!snap.listVersion && read(confirmAddAtom) === snap.listVersion
+  const selectAccount = (id?: string) => {
+    if (
+      !id &&
+      !adding &&
+      rows.some((row) => row.slot !== 'default' && !row.botId && (filter === '*' || row.bot === filter))
+    ) {
+      set(confirmAddAtom, snap.listVersion || null)
+      return
+    }
+    set(confirmLogoutAtom, false)
+    set(verifyCodeAtom, '')
+    void runAction('select', () =>
+      id
+        ? plugin.request('weixin.snapshot', { slot: id, select: true })
+        : plugin.request('weixin.account.add', {
+            listVersion: snap.listVersion || '',
+            bot: filter === '*' ? undefined : filter
+          })
+    )
+  }
   const badge = statusBadgeMeta(snap.connectionState)
   const isBusy = busy !== null
-  const entryBotOptions = buildBotOptions(snap, snap.config.entryBot)
   const defaultBotOptions = buildBotOptions(snap, snap.config.defaultBot)
 
   const handleGenerateQr = () => {
     set(confirmLogoutAtom, false)
-    void runAction('qr', () => plugin.request('weixin.qr.generate'))
+    void runAction('qr', () => plugin.request('weixin.qr.generate', { slot }))
   }
 
   const handleVerifySubmit = (value?: string) => {
     const code = (value ?? read(verifyCodeAtom)).trim()
     if (!code) return
     void runAction('verify', async () => {
-      const next = await plugin.request('weixin.qr.verify', { code })
+      const next = await plugin.request('weixin.qr.verify', { slot, code })
       set(verifyCodeAtom, '')
       return next
     })
   }
 
   const handleCancelQr = () => {
-    void runAction('cancelQr', () => plugin.request('weixin.qr.cancel'))
+    void runAction('cancelQr', () => plugin.request('weixin.qr.cancel', { slot }))
   }
 
   const handleStart = () => {
-    void runAction('start', () => plugin.request('weixin.daemon.start'))
+    void runAction('start', () => plugin.request('weixin.daemon.start', { slot }))
   }
 
   const handleStop = () => {
-    void runAction('stop', () => plugin.request('weixin.daemon.stop'))
+    void runAction('stop', () => plugin.request('weixin.daemon.stop', { slot }))
   }
 
   const handleRestart = () => {
-    void runAction('restart', () => plugin.request('weixin.daemon.restart'))
+    void runAction('restart', () => plugin.request('weixin.daemon.restart', { slot }))
   }
 
   const handleLogout = () => {
     set(confirmLogoutAtom, false)
-    void runAction('logout', () => plugin.request('weixin.account.logout'))
+    void runAction('logout', () => plugin.request('weixin.account.logout', { slot }))
   }
 
   const handleRefreshBots = () => {
-    void runAction('bots', () => plugin.request('weixin.bots.refresh'))
-  }
-
-  const handleModeChange = (value: string) => {
-    const routingMode: RoutingMode = value === 'direct' ? 'direct' : 'unified'
-    void runAction('config', () => plugin.request('weixin.config.update', { routingMode }))
-  }
-
-  const handleEntryBotChange = (entryBot: string) => {
-    void runAction('config', () => plugin.request('weixin.config.update', { entryBot }))
+    void runAction('bots', () => plugin.request('weixin.bots.refresh', { slot }))
   }
 
   const handleDefaultBotChange = (defaultBot: string) => {
-    void runAction('config', () => plugin.request('weixin.config.update', { defaultBot }))
+    set(filterAtom, '*')
+    void runAction('config', () => plugin.request('weixin.config.update', { slot, defaultBot }))
   }
 
   const handleAutoStartChange = (autoStart: boolean) => {
-    void runAction('config', () => plugin.request('weixin.config.update', { autoStart }))
+    void runAction('config', () => plugin.request('weixin.config.update', { slot, autoStart }))
   }
 
   const handleClearActivity = () => {
-    void runAction('clearActivity', () => plugin.request('weixin.activity.clear'))
+    void runAction('clearActivity', () => plugin.request('weixin.activity.clear', { slot }))
   }
 
   const handleSaveQrSvg = () => {
@@ -280,6 +318,144 @@ export default function Panel() {
           <Text size="sm">{panelError || snap.lastError}</Text>
         </Callout>
       )}
+
+      <Card title="微信账号">
+        <Stack gap="sm">
+          <Select
+            label="按绑定 Bot 筛选"
+            value={filter}
+            disabled={isBusy}
+            options={[
+              { value: '*', label: '全部 Bot' },
+              ...snap.bots.map((b) => ({ value: b.name, label: b.name }))
+            ]}
+            onChange={(value) => {
+              set(confirmAddAtom, null)
+              set(confirmRemoveAtom, null)
+              set(filterAtom, value)
+              const match = rows.find((row) => row.bot === value)
+              if (match && match.slot !== slot) selectAccount(match.slot)
+            }}
+          />
+          {visible.map((row) => (
+            <Button
+              key={row.slot}
+              size="sm"
+              variant={row.slot === slot ? 'solid' : 'outline'}
+              disabled={isBusy || row.slot === slot}
+              onPress={() => selectAccount(row.slot)}
+            >
+              {`${row.botId || (row.slot === 'default' ? '主账号' : row.slot.slice(0, 6))} · ${row.bot || '未选 Bot'} · ${statusBadgeMeta(row.connectionState).label}`}
+            </Button>
+          ))}
+          {!visible.length && (
+            <Text muted size="xs">
+              此筛选下暂无账号，可添加微信或改绑当前账号。
+            </Text>
+          )}
+          {adding ? (
+            <Callout tone="warning" title="已有未绑定账号">
+              <Text size="xs">可以直接选择已有空位扫码，也可以继续添加。</Text>
+              <Row gap="xs" wrap>
+                <Button size="sm" disabled={isBusy} onPress={() => selectAccount()}>
+                  继续添加
+                </Button>
+                <Button size="sm" onPress={() => set(confirmAddAtom, null)}>
+                  取消添加
+                </Button>
+              </Row>
+            </Callout>
+          ) : (
+            <Button icon="add" size="sm" disabled={isBusy} onPress={() => selectAccount()}>
+              添加微信账号
+            </Button>
+          )}
+          <Separator />
+          <Text size="sm">
+            当前账号 · {snap.botId || (slot === 'default' ? '主账号' : slot.slice(0, 8))}
+          </Text>
+          {snap.removeToken &&
+            !snap.bound &&
+            !snap.qr.active &&
+            slot !== 'default' &&
+            (removing ? (
+              <Callout tone="warning" title={`删除空账号 ${slot.slice(0, 8)}？`}>
+                <Text size="xs">此账号的配置会移入本机归档，其他微信不受影响。</Text>
+                <Row gap="xs" wrap>
+                  <Button
+                    size="sm"
+                    tone="danger"
+                    disabled={isBusy}
+                    onPress={() => {
+                      if (
+                        read(snapshotAtom)?.removeToken !== snap.removeToken ||
+                        read(confirmRemoveAtom) !== snap.removeToken
+                      )
+                        return
+                      void runAction('remove', async () => {
+                        const next = await plugin.request('weixin.account.remove', {
+                          slot,
+                          token: snap.removeToken!
+                        })
+                        if (filter !== next.config.defaultBot) set(filterAtom, '*')
+                        return next
+                      })
+                    }}
+                  >
+                    确认删除空账号
+                  </Button>
+                  <Button size="sm" onPress={() => set(confirmRemoveAtom, null)}>
+                    取消删除
+                  </Button>
+                </Row>
+              </Callout>
+            ) : (
+              <Button
+                icon="delete"
+                size="sm"
+                tone="danger"
+                variant="outline"
+                disabled={isBusy}
+                onPress={() => set(confirmRemoveAtom, snap.removeToken!)}
+              >
+                删除空账号
+              </Button>
+            ))}
+          <Row justify="between" align="center">
+            <Text size="xs" muted>
+              每个微信使用独立子会话
+            </Text>
+            <IconButton
+              icon="refresh"
+              label="刷新 Orca Bot 列表"
+              size="xs"
+              variant="ghost"
+              disabled={isBusy}
+              onPress={handleRefreshBots}
+            />
+          </Row>
+          <Select
+            label="绑定 Bot"
+            value={snap.config.defaultBot}
+            options={
+              snap.config.defaultBot
+                ? defaultBotOptions
+                : [
+                    { value: '', label: '请选择 Bot' },
+                    ...snap.bots.map((b) => ({ value: b.name, label: b.name }))
+                  ]
+            }
+            disabled={isBusy}
+            onChange={handleDefaultBotChange}
+          />
+          <Switch
+            label="插件启动时自动开始监听"
+            checked={snap.config.autoStart}
+            disabled={isBusy}
+            onChange={handleAutoStartChange}
+          />
+        </Stack>
+      </Card>
 
       {/* 1. Connection & Daemon Status Card */}
       <Card
@@ -409,7 +585,7 @@ export default function Panel() {
                 tone="accent"
                 size="sm"
                 icon="link"
-                disabled={isBusy}
+                disabled={isBusy || !snap.config.defaultBot}
                 onPress={handleGenerateQr}
               >
                 {snap.qr.active ? '刷新二维码' : '生成微信扫码二维码'}
@@ -439,14 +615,7 @@ export default function Panel() {
             </Callout>
 
             {snap.qr.active && snap.qr.imagePath ? (
-              <Box
-                padding="sm"
-                radius="md"
-                border
-                background="card"
-                align="center"
-                justify="center"
-              >
+              <Box padding="sm" radius="md" border background="card" align="center" justify="center">
                 <Image
                   src={snap.qr.imagePath}
                   alt="微信 ClawBot 扫码二维码"
@@ -499,7 +668,7 @@ export default function Panel() {
                 variant="outline"
                 size="xs"
                 icon="refresh"
-                disabled={isBusy}
+                disabled={isBusy || !snap.config.defaultBot}
                 onPress={handleGenerateQr}
               >
                 刷新二维码
@@ -536,76 +705,6 @@ export default function Panel() {
           </Stack>
         </Card>
       )}
-
-      {/* 3. Bot Routing Configuration Card */}
-      <Card title="Bot 路由配置" description="自动加载本机已安装的 Orca Bot">
-        <Stack gap="sm">
-          <RadioGroup
-            label="消息路由模式"
-            value={snap.config.routingMode}
-            disabled={isBusy}
-            onChange={handleModeChange}
-            options={[
-              {
-                value: 'unified',
-                label: '统一入口模式 (Unified Entry Bot)',
-                description: '所有微信消息汇总至所选入口 Bot 主窗口，自动转发 @codex / @grok'
-              },
-              {
-                value: 'direct',
-                label: '直达各 Bot 子会话模式 (Direct Sub-chats)',
-                description: '直接投递到各目标 Bot 的「微信 ClawBot」专属子会话'
-              }
-            ]}
-          />
-
-          <Separator />
-
-          <Row justify="between" align="center">
-            <Text size="xs" muted>
-              已检测到 {snap.bots.length} 个本地 Orca Bot
-            </Text>
-            <IconButton
-              icon="refresh"
-              label="刷新 Orca Bot 列表"
-              size="xs"
-              variant="ghost"
-              disabled={isBusy}
-              onPress={handleRefreshBots}
-            />
-          </Row>
-
-          {snap.config.routingMode === 'unified' && (
-            <Select
-              label="入口 Bot (Entry Bot)"
-              value={snap.config.entryBot}
-              options={entryBotOptions}
-              disabled={isBusy}
-              onChange={handleEntryBotChange}
-            />
-          )}
-
-          <Select
-            label="默认回答 Bot (Default Reply Bot)"
-            value={snap.config.defaultBot}
-            options={defaultBotOptions}
-            disabled={isBusy}
-            onChange={handleDefaultBotChange}
-          />
-
-          <Switch
-            label="插件启动时自动开始监听"
-            checked={snap.config.autoStart}
-            disabled={isBusy}
-            onChange={handleAutoStartChange}
-          />
-
-          <Text muted size="xs">
-            微信内置指令：<Code>/agents</Code> 查看列表 · <Code>/use codex</Code> 切换默认 ·{' '}
-            <Code>@grok 问题</Code> 单次指定
-          </Text>
-        </Stack>
-      </Card>
 
       {/* 4. Live Recent Activity Log Card */}
       <Card title="最近桥接动态" description="展示最近 20 条微信与 Orca 双向收发记录">
