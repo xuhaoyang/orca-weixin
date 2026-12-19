@@ -4,6 +4,7 @@ import path from 'node:path'
 import type { ActivityEntry, BridgeConfigView } from './protocol'
 
 export interface AccountRecord {
+  session?: string
   accountId: string
   botToken: string
   baseUrl: string
@@ -17,6 +18,8 @@ export interface PersistedBridgeConfig extends BridgeConfigView {
 }
 
 export interface PendingReqMeta {
+  session?: string
+  contextToken?: string
   botName: string
   explicit: boolean
   fromUserId: string
@@ -94,6 +97,8 @@ export class StateStore {
 
   clearAccount(): void {
     this.deleteFile('account.json')
+    this.deleteFile('delivered-reqs.json')
+    this.deleteFile('activity.json')
     this.deleteFile('sync-buf.json')
     this.deleteFile('context-tokens.json')
     this.deleteFile('typing-tickets.json')
@@ -175,6 +180,8 @@ export class StateStore {
       if (delivered[reqId]) continue
       if (typeof meta.createdAt === 'number' && meta.createdAt < cutoff) continue
       active[reqId] = {
+        session: meta.session,
+        contextToken: meta.contextToken,
         botName: String(meta.botName || ''),
         explicit: Boolean(meta.explicit),
         fromUserId: String(meta.fromUserId || ''),

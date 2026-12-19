@@ -33,7 +33,7 @@ const UNBOUND_SNAPSHOT: WeixinSnapshot = {
   stateDir: '~/.orca-weixin',
   qr: EMPTY_QR,
   config: {
-    routingMode: 'unified',
+    routingMode: 'direct',
     entryBot: 'WeChat-Bot',
     defaultBot: 'WeChat-Bot',
     autoStart: false
@@ -83,7 +83,7 @@ const CONNECTED_SNAPSHOT: WeixinSnapshot = {
   stateDir: '~/.orca-weixin',
   qr: EMPTY_QR,
   config: {
-    routingMode: 'unified',
+    routingMode: 'direct',
     entryBot: 'WeChat-Bot',
     defaultBot: 'WeChat-Bot',
     autoStart: false
@@ -118,6 +118,14 @@ const CONNECTED_SNAPSHOT: WeixinSnapshot = {
 }
 
 export default defineCheck({
+  multi: {
+    requests: { 'weixin.snapshot': () => ({
+      ...CONNECTED_SNAPSHOT, slot: 'default', accounts: [
+        { slot: 'default', bot: 'WeChat-Bot', botId: 'wxA', connectionState: 'connected' },
+        { slot: 'second', bot: 'Codex', botId: 'wxB', connectionState: 'stopped' }
+      ]
+    } as WeixinSnapshot) }
+  },
   unbound: {
     requests: {
       'weixin.snapshot': () => UNBOUND_SNAPSHOT

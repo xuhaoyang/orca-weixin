@@ -2,17 +2,17 @@
   "manifestVersion": 2,
   "id": "weixin-clawbot",
   "name": "WeChat ClawBot",
-  "version": "1.0.2",
+  "version": "1.1.1",
   "description": "Connect WeChat ClawBot (official Tencent iLink protocol) directly to your local Orca bots — QR login, multi-bot routing, and media transfer with zero cloud relay.",
   "author": {
     "name": "Lukechu88",
     "url": "https://github.com/Lukechu88"
   },
-  "repository": "https://github.com/Lukechu88/orca-weixin",
-  "homepage": "https://github.com/Lukechu88/orca-weixin",
+  "repository": "https://github.com/xuhaoyang/orca-weixin",
+  "homepage": "https://github.com/xuhaoyang/orca-weixin",
   "license": "MIT",
   "engines": {
-    "orca": ">=1.4.248"
+    "orca": ">=1.4.314"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -54,51 +54,11 @@
         "tooltip": "WeChat ClawBot Bridge",
         "command": "weixin.status"
       }
-    ],
-    "settings": [
-      {
-        "key": "routingMode",
-        "title": "Routing Mode",
-        "description": "Choose whether all WeChat messages funnel through one Unified Entry Bot or go directly to each bot's sub-chat.",
-        "type": "string",
-        "default": "unified",
-        "enum": ["unified", "direct"],
-        "enumLabels": [
-          "Unified Entry Bot (统一入口模式)",
-          "Direct Multi-Bot Sub-chats (直达各 Bot 子会话)"
-        ]
-      },
-      {
-        "key": "entryBot",
-        "title": "Entry Bot",
-        "description": "Orca bot whose Home Chat receives all WeChat messages in Unified Entry mode.",
-        "type": "string",
-        "default": "",
-        "placeholder": "e.g. WeChat-Bot or ClawBot"
-      },
-      {
-        "key": "defaultBot",
-        "title": "Default Reply Bot",
-        "description": "Orca bot that answers WeChat messages when no @bot mention is specified.",
-        "type": "string",
-        "default": "",
-        "placeholder": "e.g. WeChat-Bot"
-      },
-      {
-        "key": "autoStart",
-        "title": "Auto-start Listener",
-        "description": "Automatically start listening for WeChat messages when the plugin activates (requires an already bound account).",
-        "type": "boolean",
-        "default": true
-      }
     ]
   },
   "capabilities": [
     {
       "kind": "storage:own"
-    },
-    {
-      "kind": "settings:own"
     },
     {
       "kind": "notifications:show"

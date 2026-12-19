@@ -5,3 +5,4 @@ assets/qr-live-*.png
 *.log
 *.tmp-*
 .DS_Store
+dist/

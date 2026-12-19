@@ -5,10 +5,10 @@
  * using the shared ~/.orca-weixin/ state directory.
  *
  * Usage:
- *   node bin/orca-weixin.mjs send --text-file /tmp/reply.txt [--file /path/to/img.png] [--to <userId>] [--req <reqId>]
- *   node bin/orca-weixin.mjs send --text "Hello from Orca" [--file /path/to/doc.pdf]
+ *   node bin/orca-weixin.mjs send --slot <slot> --session <session> --text-file /tmp/reply.txt [--file /path/to/img.png] [--to <userId>] [--req <reqId>]
+ *   node bin/orca-weixin.mjs send --slot <slot> --session <session> --text "Hello from Orca" [--file /path/to/doc.pdf]
  *   node bin/orca-weixin.mjs status
- *   node bin/orca-weixin.mjs logout
+ *   Use panel for logout
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -23,10 +23,17 @@ const ILINK_APP_ID = "bot";
 const ILINK_APP_CLIENT_VERSION = ((2 & 0xff) << 16) | ((4 & 0xff) << 8) | (10 & 0xff);
 const DEFAULT_BOT_AGENT = "OpenClaw";
 
-const STATE_DIR = process.env.ORCA_WEIXIN_STATE_DIR?.trim()
+const ROOT = process.env.ORCA_WEIXIN_STATE_DIR?.trim()
   ? path.resolve(process.env.ORCA_WEIXIN_STATE_DIR.trim())
   : path.join(os.homedir(), ".orca-weixin");
 
+const option = name => {
+  const index = process.argv.indexOf(name, 3);
+  return index < 0 ? undefined : process.argv[index + 1];
+};
+const slot = option("--slot");
+if (slot && slot !== "default" && !/^[a-f0-9-]{36}$/.test(slot)) throw new Error("Invalid slot");
+const STATE_DIR = !slot || slot === "default" ? ROOT : path.join(ROOT, "accounts", slot);
 const ACCOUNT_FILE = path.join(STATE_DIR, "account.json");
 const CONFIG_FILE = path.join(STATE_DIR, "config.json");
 const SYNC_BUF_FILE = path.join(STATE_DIR, "sync-buf.json");
@@ -271,6 +278,9 @@ async function cmdSend(args) {
     throw new Error(`WeChat ClawBot not logged in (missing ${ACCOUNT_FILE}). Open the WeChat ClawBot panel in Orca to scan QR first.`);
   }
 
+  if (!slot || !account.session || account.session !== option("--session") || !account.ownerUserId?.trim()) {
+    throw new Error("Missing or stale --slot and --session, or unverified owner");
+  }
   let to = "";
   let text = "";
   let textFile = "";
@@ -291,23 +301,19 @@ async function cmdSend(args) {
   if (textFile) text = fs.readFileSync(textFile, "utf-8");
 
   const contextTokens = readJson(CONTEXT_TOKENS_FILE, {});
-  if (!to) to = account.ownerUserId || Object.keys(contextTokens)[0] || "";
+  if (to && to !== account.ownerUserId) throw new Error("Owner mismatch");
+  to = account.ownerUserId;
   if (!to) throw new Error("Recipient --to missing and no ownerUserId stored yet.");
 
-  if (reqId) {
-    const delivered = readJson(DELIVERED_REQS_FILE, {});
-    delivered[reqId] = Date.now();
-    writeJsonSecure(DELIVERED_REQS_FILE, delivered);
-    const pending = readJson(PENDING_REQS_FILE, {});
-    if (pending && reqId in pending) {
-      delete pending[reqId];
-      writeJsonSecure(PENDING_REQS_FILE, pending);
-    }
+  const request = reqId ? readJson(PENDING_REQS_FILE, {})[reqId] : null;
+  if (reqId && (!request || request.session !== account.session || request.fromUserId !== to)) {
+    throw new Error("Request does not belong to this session");
   }
+  if (!text.trim() && !files.some(Boolean)) throw new Error("Missing content");
 
   const baseUrl = account.baseUrl || DEFAULT_BASE_URL;
   const cdnBaseUrl = account.cdnBaseUrl || DEFAULT_CDN_BASE_URL;
-  const contextToken = contextTokens[to];
+  const contextToken = request?.contextToken || contextTokens[to];
 
   if (text.trim()) {
     for (const chunk of splitLongText(text.trim())) {
@@ -325,6 +331,20 @@ async function cmdSend(args) {
   for (const fp of files) {
     if (!fp) continue;
     await sendMedia(baseUrl, cdnBaseUrl, account.botToken, to, fp, contextToken);
+  }
+
+  if (readJson(ACCOUNT_FILE, null)?.session !== account.session) {
+    throw new Error("Account changed during delivery");
+  }
+  if (reqId) {
+    const delivered = readJson(DELIVERED_REQS_FILE, {});
+    delivered[reqId] = Date.now();
+    writeJsonSecure(DELIVERED_REQS_FILE, delivered);
+    const pending = readJson(PENDING_REQS_FILE, {});
+    if (pending && reqId in pending) {
+      delete pending[reqId];
+      writeJsonSecure(PENDING_REQS_FILE, pending);
+    }
   }
 
   const typingTickets = readJson(TYPING_TICKETS_FILE, {});
@@ -418,24 +438,15 @@ function cmdPending() {
   );
 }
 
-function cmdLogout() {
-  for (const f of [ACCOUNT_FILE, SYNC_BUF_FILE, CONTEXT_TOKENS_FILE, TYPING_TICKETS_FILE, PENDING_REQS_FILE]) {
-    try {
-      fs.unlinkSync(f);
-    } catch {}
-  }
-  console.log(`Cleared local WeChat ClawBot credentials in ${STATE_DIR}.`);
-}
-
 function printHelp() {
   console.log(`orca-weixin CLI helper (state dir: ${STATE_DIR})
 
 Usage:
-  node bin/orca-weixin.mjs send --text-file <file> [--file <attachment>]... [--to <userId>] [--req <reqId>]
-  node bin/orca-weixin.mjs send --text "<message>" [--file <attachment>]...
+  node bin/orca-weixin.mjs send --slot <slot> --session <session> --text-file <file> [--file <attachment>]... [--to <userId>] [--req <reqId>]
+  node bin/orca-weixin.mjs send --slot <slot> --session <session> --text "<message>" [--file <attachment>]...
   node bin/orca-weixin.mjs status
   node bin/orca-weixin.mjs pending
-  node bin/orca-weixin.mjs logout
+  Use panel for logout
 `);
 }
 
@@ -448,7 +459,7 @@ async function main() {
   } else if (sub === "pending") {
     cmdPending();
   } else if (sub === "logout") {
-    cmdLogout();
+    throw new Error("Use the WeChat ClawBot panel to stop and log out safely");
   } else {
     printHelp();
   }

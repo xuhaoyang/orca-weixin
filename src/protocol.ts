@@ -56,7 +56,21 @@ export interface BridgeConfigView {
   autoStart: boolean
 }
 
+export interface AccountSummary {
+  slot: string
+  botId: string | null
+  bot: string
+  connectionState: ConnectionState
+}
+
 export interface WeixinSnapshot {
+  slot?: string
+  accounts?: AccountSummary[]
+  listVersion?: string
+  removeToken?: string
+  sequence?: number
+  removedSlot?: string
+  workerId?: string
   connectionState: ConnectionState
   bound: boolean
   running: boolean
@@ -95,19 +109,27 @@ export interface DrainResponse {
 
 declare module 'orca' {
   interface PluginRequests {
-    'weixin.snapshot': { output: WeixinSnapshot }
-    'weixin.bots.refresh': { output: WeixinSnapshot }
-    'weixin.qr.generate': { output: WeixinSnapshot }
-    'weixin.qr.verify': { input: { code: string }; output: WeixinSnapshot }
-    'weixin.qr.cancel': { output: WeixinSnapshot }
-    'weixin.daemon.start': { output: WeixinSnapshot }
-    'weixin.daemon.stop': { output: WeixinSnapshot }
-    'weixin.daemon.drain': { input?: { timeoutMs?: number }; output: DrainResponse }
-    'weixin.daemon.restart': { output: WeixinSnapshot }
-    'weixin.pending': { output: { pending: PendingReplyInfo[]; pendingReqsFile: string } }
-    'weixin.account.logout': { output: WeixinSnapshot }
-    'weixin.config.update': { input: ConfigUpdateInput; output: WeixinSnapshot }
-    'weixin.activity.clear': { output: WeixinSnapshot }
+    'weixin.account.add': { input: { bot?: string; listVersion: string }; output: WeixinSnapshot }
+    'weixin.account.remove': { input: { slot: string; token: string }; output: WeixinSnapshot }
+    'weixin.snapshot': {
+      input: { slot?: string; restore?: boolean; select?: boolean }
+      output: WeixinSnapshot
+    }
+    'weixin.bots.refresh': { input: { slot?: string }; output: WeixinSnapshot }
+    'weixin.qr.generate': { input: { slot?: string }; output: WeixinSnapshot }
+    'weixin.qr.verify': { input: { slot?: string; code: string }; output: WeixinSnapshot }
+    'weixin.qr.cancel': { input: { slot?: string }; output: WeixinSnapshot }
+    'weixin.daemon.start': { input: { slot?: string }; output: WeixinSnapshot }
+    'weixin.daemon.stop': { input: { slot?: string }; output: WeixinSnapshot }
+    'weixin.daemon.drain': { input: { slot?: string; timeoutMs?: number }; output: DrainResponse }
+    'weixin.daemon.restart': { input: { slot?: string }; output: WeixinSnapshot }
+    'weixin.pending': {
+      input: { slot?: string }
+      output: { pending: PendingReplyInfo[]; pendingReqsFile: string }
+    }
+    'weixin.account.logout': { input: { slot?: string }; output: WeixinSnapshot }
+    'weixin.config.update': { input: ConfigUpdateInput & { slot?: string }; output: WeixinSnapshot }
+    'weixin.activity.clear': { input: { slot?: string }; output: WeixinSnapshot }
   }
   interface PluginPanelEvents {
     'weixin.state': WeixinSnapshot
